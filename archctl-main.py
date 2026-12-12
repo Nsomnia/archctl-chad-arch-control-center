@@ -506,11 +506,26 @@ class PacmanConf:
         return "\n".join(out).rstrip("\n") + "\n"
 
 
+# Stock /etc/pacman.conf ships this commented documentation example:
+#   # Repository entries are of the format:
+#   #       [repo-name]
+#   #       Server = ServerName
+#   #       Include = IncludePath
+# It is prose illustrating the stanza format, not a repository. A commented
+# header is therefore only treated as a disabled repo when its name is not a
+# documentation placeholder and at least one following Server=/Include=
+# directive carries a plausible URL/path value (e.g. /etc/pacman.d/mirrorlist
+# or file:///home/custompkgs), rather than ServerName/IncludePath.
+PLACEHOLDER_REPO_NAMES = frozenset({"repo-name", "reponame", "repo_name", "repository-name"})
+PLACEHOLDER_DIRECTIVE_VALUES = frozenset({"servername", "includepath"})
+
+
 def parse_pacman_conf(raw_text: str) -> PacmanConf:
     """
     parse_pacman_conf() - Parse pacman.conf preserving comments & #[repo] blocks
     @raw_text: Raw contents of /etc/pacman.conf
-    Return: Populated PacmanConf instance.
+    Return: Populated PacmanConf instance. The stock "[repo-name]" documentation
+    example is kept as a comment, never as a RepoStanza.
     """
     lines = raw_text.splitlines()
     opts, repos, pending = [], [], []
@@ -518,15 +533,24 @@ def parse_pacman_conf(raw_text: str) -> PacmanConf:
     re_act = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
     re_com = re.compile(r"^\s*#\s*\[([A-Za-z0-9._+-]+)\]\s*$")
     re_dir = re.compile(r"^\s*#\s*(?:Server|Include|SigLevel|Usage|CacheServer)\s*=", re.I)
+    re_srv_inc = re.compile(r"^\s*#\s*(Server|Include)\s*=\s*(\S+)", re.I)
 
     for i, ln in enumerate(lines):
         st = ln.strip()
         ma, mc = re_act.match(ln), re_com.match(ln)
         is_com_repo = False
-        if mc:
-            for k in range(i + 1, min(i + 6, len(lines))):
-                if lines[k].strip():
-                    is_com_repo = bool(re_dir.match(lines[k]))
+        if mc and mc.group(1).strip().lower() not in PLACEHOLDER_REPO_NAMES:
+            # Scan this commented block's directives (stopping at the first
+            # non-directive line) for a real Server/Include. SigLevel/Usage
+            # may precede it, as in "#[custom]" followed by "#Server = ...".
+            for k in range(i + 1, len(lines)):
+                if not lines[k].strip():
+                    continue
+                if not re_dir.match(lines[k]):
+                    break
+                dm = re_srv_inc.match(lines[k])
+                if dm and dm.group(2).lower() not in PLACEHOLDER_DIRECTIVE_VALUES and any(c in dm.group(2) for c in "/.:$"):
+                    is_com_repo = True
                     break
 
         if ma:
