@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "archctl-chad-arch-control-center"
+version = "0.2.0"
+description = "Archctl -- Arch Linux system control & performance-tuning TUI suite (Pacman repository management included, bragging rights complimentary)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "GPL-2.0-only" }
+dependencies = []
+
+[project.scripts]
+archctl = "archctl.cli_command_line_interface.command_line_argument_parser_and_program_entrypoint:main"
+
+[tool.setuptools.packages.find]
+include = ["archctl*"]
