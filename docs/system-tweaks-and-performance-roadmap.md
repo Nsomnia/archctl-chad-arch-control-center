@@ -2,12 +2,15 @@
 
 [← Documentation index](README.md) · [↑ Main README](../README.md)
 
-Status today: **registered, documented, and writing absolutely
-nothing.** The TUI main menu has a System Tweaks section, the CLI has
-`archctl tweaks list|show <slug>`, and
-`archctl/system_tweaks_and_performance_optimization/` holds one honest
-metadata builder per planned area. Each module earns its writer only by
-satisfying the safety constitution below — in that order — with tests.
+Status today: **`sysctl` is implemented; the rest are registered,
+documented and writing absolutely nothing.** The TUI main menu has a
+System Tweaks section (with a real sysctl parameter browser), the CLI
+has `archctl tweaks list|show <slug>` plus `archctl tweaks sysctl
+list|show|set`, and `archctl/system_tweaks_and_performance_optimization/`
+holds one honest metadata builder per planned area. Each module earns
+its writer only by satisfying the safety constitution below — in that
+order — with tests. `sysctl` is the proof it can be done without turning
+`/etc` into a science experiment.
 
 This is the part of the project where "chad tier" means *restraint
 with a backup*, not `chmod -R`ing your problems away.
@@ -35,17 +38,22 @@ with a backup*, not `chmod -R`ing your problems away.
 
 ## Modules
 
-### `sysctl` — kernel parameters · first to implement
-- **Owns:** persistent `/etc/sysctl.d/*.conf` (proposed default: a
-  numbered `99-archctl.conf` drop-in rather than stomping user's files),
-  live reads from `/proc/sys`.
-- **Plan:** parser with round-trip tests → drift view (persistent vs
-  live) → preview writer validated by `sysctl -p <file>` → CLI
-  `tweaks sysctl …` → TUI key browser.
+### `sysctl` — kernel parameters · IMPLEMENTED
+- **Owns:** exactly one numbered drop-in (`/etc/sysctl.d/99-archctl.conf`
+  by default, configurable), plus read-only views of every other
+  `sysctl.d` file and live `/proc/sys` values.
+- **Landed:** comment/ignore-errors-aware parser → effective-file
+  discovery with systemd precedence → persistent-vs-live drift reports →
+  deterministic drop-in rendering → unified-diff preview →
+  `write_system_file` backup/atomic write → `sysctl -p` validation with
+  automatic rollback on rejection → CLI (`tweaks sysctl list|show|set`) →
+  TUI parameter browser (`e` previews and applies, `a` toggles live-only
+  keys). Tests cover parser, precedence, drift, dry-run touching nothing,
+  rollback of both an existing and a brand-new drop-in.
 - **Chad notes:** `vm.swappiness`, `net.ipv4.tcp_*`, `kernel.nmi_watchdog`
-  — each with a sane default and a one-line "why" in the preview, because
-  cargo-culting sysctl values from a forum post in 2019 is not tuning,
-  it's archaeology.
+  — cargo-culting a value from a forum post in 2019 is not tuning, it's
+  archaeology. The drift column is there to tell you when the kernel
+  disagrees with your config file.
 
 ### `makepkg-conf` — compilation tuning for *this* machine
 - **Owns:** `/etc/makepkg.conf` (+ per-user XDG makepkg.conf), i.e.
@@ -109,5 +117,6 @@ with a backup*, not `chmod -R`ing your problems away.
    and this page updated; [TODO.md](../TODO.md) boxes ticked;
    [CHANGELOG.md](../CHANGELOG.md) entry written while the diff is warm.
 
-Order of implementation: sysctl → makepkg.conf → modprobe →
-kernel cmdline + bootloader (paired) → GPU (per-vendor, last, humbly).
+`sysctl` has run this checklist end to end (0.3.0). Order for the rest:
+makepkg.conf → modprobe → kernel cmdline + bootloader (paired) → GPU
+(per-vendor, last, humbly).

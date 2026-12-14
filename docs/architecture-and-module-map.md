@@ -7,9 +7,10 @@
 A stdlib-only Python package (`archctl/`) with a thin executable shim at
 the repo root. Dependencies point one way: constants/config at the
 bottom, domain logic in the middle, TUI and CLI at the top. The Pacman
-section is fully implemented; system-tweak modules are registered
-metadata (no writers) until each earns the safety requirements in
-[the roadmap](system-tweaks-and-performance-roadmap.md).
+section is fully implemented; in the tweak section `sysctl` is
+implemented (read → diff preview → backup → validated write → rollback)
+and the rest stay registered metadata until each earns the safety
+requirements in [the roadmap](system-tweaks-and-performance-roadmap.md).
 
 Think of it as a kernel tree where the scheduler already works and the
 GPU driver is still a strongly worded comment. Honest comments only.
@@ -19,6 +20,9 @@ GPU driver is still a strongly worded comment. Honest comments only.
 ```
 archctl-main.py                     Thin shim -> archctl package entrypoint (compat)
 pyproject.toml                      `archctl` console script; zero runtime dependencies
+AGENTS.md                           autonomy charter + house rules for LLM agents
+PKGBUILD                            Arch package recipe (AUR-ready template)
+man/archctl.1                       man page (keep in sync with docs/cli-reference.md)
 archctl/
 ├── __init__.py                     APP_NAME / APP_VERSION re-exports only (light on purpose)
 ├── __main__.py                     `python3 -m archctl`
@@ -31,7 +35,7 @@ archctl/
 │   ├── application_constants.py        APP_NAME/VERSION, default paths, quips, official repos
 │   ├── xdg_config_and_data_directory_paths.py   $XDG_CONFIG_HOME/$XDG_DATA_HOME resolution
 │   ├── persistent_application_configuration.py  ArchctlPersistentApplicationConfiguration (JSON config)
-│   └── audit_action_logger.py          ArchctlAuditActionLogger (ring buffer + XDG log file)
+│   └── audit_action_logger.py          ArchctlAuditActionLogger (ring buffer + rotated XDG log)
 ├── system_probes_and_privileged_execution/
 │   ├── cpu_microarchitecture_and_host_architecture_probes.py
 │   │                                   /proc/cpuinfo -> x86-64-vN (pure helper + probe), uname arch
@@ -50,7 +54,8 @@ archctl/
 │                                       Main menu -> Pacman / Tweaks / Logs screens + key dispatch
 └── system_tweaks_and_performance_optimization/
     ├── system_tweak_module_definition.py     Immutable metadata record + status constants
-    ├── sysctl_kernel_parameter_tweak_module.py          (planned)
+    ├── sysctl_kernel_parameter_tweak_module.py          (implemented: parser, drift,
+    │                                       drop-in plan, validated writer, rollback)
     ├── makepkg_conf_compilation_tuning_module.py        (planned)
     ├── kernel_command_line_boot_parameter_tweak_module.py (planned)
     ├── modprobe_and_modprobe_db_module_parameter_module.py (planned)
@@ -67,9 +72,11 @@ docs/   you are here
 2. Config/logging/paths (`core_…`) import constants + each other only. Never TUI/CLI.
 3. Probes import constants/config types only.
 4. Pacman domain modules import core + probes. The stanza/document modules import nothing from TUI/CLI.
-5. System-tweak builders import only `system_tweak_module_definition`;
-   the registry imports the builders. No builder imports the registry (circular-import
-   awareness is a virtue, not a personality disorder).
+5. Metadata-only tweak builders import only `system_tweak_module_definition`;
+   an *implemented* tweak module (currently `sysctl`) may also import core
+   constants/config types and the privileged runner, but never TUI/CLI.
+   The registry imports the builders. No builder imports the registry
+   (circular-import awareness is a virtue, not a personality disorder).
 6. TUI and CLI sit on top and may import everything — but domain modules
    must never import them. If pacman logic needs a screen, the screen
    calls the logic, not vice versa.
@@ -101,6 +108,9 @@ docs/   you are here
 
 ## Runtime state
 
-All mutable state is XDG: JSON config, wiki cache, audit log and file
-backups. Nothing else is written to disk by the read paths. Details:
-[troubleshooting-and-safety.md](troubleshooting-and-safety.md).
+All mutable state is XDG: JSON config, wiki cache, audit log (rotated at a
+configurable size into numbered archives), and file backups. The sysctl
+module additionally owns exactly one system file, its numbered drop-in
+(`/etc/sysctl.d/99-archctl.conf` by default), because a kernel parameter that
+forgets itself at reboot is just a rumour. Nothing else is written to disk by
+the read paths. Details: [troubleshooting-and-safety.md](troubleshooting-and-safety.md).

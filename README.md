@@ -8,12 +8,16 @@
 the way it deserves to be managed: aggressively, but with backups.
 
 Today it owns **Pacman repository management** end to end — `pacman.conf`
-stanzas, mirrorlist speed-ranking, and Arch Wiki unofficial repositories
-with 1-by-1 safe provisioning. Tomorrow (see [the roadmap](docs/system-tweaks-and-performance-roadmap.md))
-it grows into a full system-tweak and performance-tuning control centre:
-sysctl, `makepkg.conf`, kernel command-line, modprobe/modprobe-db, GPU
-settings, and bootloader (GRUB / Limine) configuration — each module
-landing only when it earns a diff preview, a backup, and tests.
+stanzas (including the standard `Name`/`Desc`/`KeyID` metadata header),
+mirrorlist speed-ranking, PGP key trust, and Arch Wiki unofficial
+repositories with 1-by-1 safe provisioning. It has also started on the
+**System Tweaks** half (see [the roadmap](docs/system-tweaks-and-performance-roadmap.md)):
+`sysctl` is implemented with persistent-vs-live drift views, diff-previewed
+writes to one numbered drop-in, `sysctl -p` validation and rollback. The
+remaining tweak areas — `makepkg.conf`, kernel command-line,
+modprobe/modprobe-db, GPU settings, bootloader (GRUB / Limine) configuration
+— stay registered roadmap entries until each earns the same diff preview,
+backup, validation and tests.
 
 No sooner is this README written than an LLM will insist it wrote it.
 It did not. It merely types very fast and has been threatened with
@@ -44,8 +48,9 @@ archctl (TUI main menu)
 │   ├── Repos      toggle / reorder / delete pacman.conf stanzas
 │   ├── Mirrors    discover, benchmark & rewrite mirrorlists
 │   └── Wiki       scrape Arch Wiki unofficial repos, safe-add one by one
-├── System Tweaks & Performance ───────── registered roadmap (writes nothing… yet)
-│   ├── sysctl · makepkg.conf · kernel cmdline · modprobe · GPU · GRUB/Limine
+├── System Tweaks & Performance ───────── sysctl live; rest registered roadmap
+│   ├── sysctl (read · drift · preview · validated write)
+│   ├── makepkg.conf · kernel cmdline · modprobe · GPU · GRUB/Limine (planned)
 ├── Logs & About ──────────────────────── audit log + fresh nerd quips
 └── Quit ──────────────────────────────── with the mandatory unsaved-edits prompt
 ```
@@ -54,11 +59,13 @@ CLI mirrors the same hierarchy:
 
 | Command | What it does |
 |---|---|
-| `archctl pacman repos list\|toggle\|move` | Manage `pacman.conf` repository stanzas |
+| `archctl pacman repos list\|toggle\|move\|add\|normalize` | Manage `pacman.conf` repository stanzas and their standard metadata header |
 | `archctl pacman mirrors list\|rank\|convert` | Discover, speed-rank and rewrite mirrorlists |
 | `archctl pacman wiki fetch\|list\|add` | Arch Wiki unofficial repositories, provisioned safely |
-| `archctl repos\|mirrors\|wiki …` | Legacy top-level spellings — still work, muscle memory is sacred |
-| `archctl tweaks list\|show <slug>` | Read-only listing of planned tweak modules |
+| `archctl pacman keys trust <id…>` | Receive PGP keys from keyservers and locally sign them |
+| `archctl repos\|mirrors\|wiki\|keys …` | Legacy top-level spellings — still work, muscle memory is sacred |
+| `archctl tweaks list\|show <slug>` | Tweak-module registry and per-module details |
+| `archctl tweaks sysctl list\|show\|set` | Inspect drift, preview a diff, write + validate the sysctl drop-in |
 | `archctl --dry-run …` | Simulate every privileged write; touch nothing |
 
 Full flag/command reference: **[docs/cli-reference.md](docs/cli-reference.md)** ·
@@ -95,6 +102,9 @@ archctl/
 tests/                                     stdlib unittest suite (no pip installs needed)
 docs/                                      start at docs/README.md
 archctl-main.py                            thin shim -> archctl package (kept for compat)
+AGENTS.md                                  operating rules for the LLM agents developing this
+PKGBUILD                                   Arch package recipe (AUR-ready template)
+man/archctl.1                              the man page, because real tools have one
 ```
 
 The map, with dependency rules and "where do I add X" answers:
@@ -109,7 +119,7 @@ including [the developer guide for humans *and* LLMs](docs/developer-guide-for-h
 Development essentials:
 
 ```bash
-python3 -m unittest discover -s tests -v   # 62 tests, zero network, zero root
+python3 -m unittest discover -s tests -v   # 128 tests, zero external network, zero root
 ./archctl-main.py --dry-run pacman repos list
 ```
 
@@ -122,9 +132,11 @@ future dev sessions — human, LLM, or disguised toaster).
 Unofficial repositories are **not** vetted by Arch developers. If it
 breaks, you keep both pieces — preferably the piece with a git backup.
 
-The source files carry `SPDX-License-Identifier: GPL-2.0-only` headers
-while the repo's `LICENSE` file says MIT. That mismatch is inherited,
-noted in [TODO.md](TODO.md), and awaiting the one human qualified to
-reconcile lawyers with reality. Until then: read both, pick your fighter.
+Every source file carries `SPDX-License-Identifier: GPL-2.0-only`, and
+`LICENSE` (plus `pyproject.toml`) now says the same thing: **GPL-2.0-only**,
+version 2, no "or later" asterisk. The old MIT file was an inherited
+mismatch; it has been reconciled in favour of the license the code was
+always shipped under. Read `LICENSE` if you enjoy capital letters, or the
+short version if you don't: share and share alike, no warranty, btw.
 
 > *"I use Arch, btw."* — every user of this software, within 40 seconds of installing it

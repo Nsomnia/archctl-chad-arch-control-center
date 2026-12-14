@@ -6,25 +6,32 @@ Run the whole suite (stdlib only — no `pip install`, no root, no network):
 
 ```bash
 python3 -m unittest discover -s tests -v
-# Ran 62 tests … OK
+# Ran 128 tests … OK
 ```
 
 If you have pytest lying around it can also discover the suite
 (`pytest tests/`), but nothing here *needs* it. Tests that need the
 network, root, or your actual `/etc` are bugs wearing a trench coat.
+"Network" means the outside world: the mirror benchmark test spins up a
+loopback-only HTTP server on port 0, which is a fixture, not a dependency.
+The one test that reads the real `/etc/pacman.conf` skips when it is absent.
 
 ## What's covered
 
 | File | Covers |
 |---|---|
 | `test_pacman_conf_factory_documentation_example.py` | Regression: stock `[repo-name]` prose is not a repo; round-trip; EOF/end-of-section placements; toggling doesn't uncomment prose; `add_stanza_block`; live `/etc/pacman.conf` if present |
-| `test_pacman_conf_round_trip_toggling_and_reordering.py` | Parse order/states, byte-for-byte serialize, server/include extraction, toggle, move, Server→Include conversion |
+| `test_pacman_conf_round_trip_toggling_and_reordering.py` | Parse order/states, byte-for-byte serialize (trailing blanks, CRLF, missing final newline), server/include extraction, toggle, move, Server→Include conversion, stanza append separators, blank-line-closes-disabled decision |
 | `test_pacman_mirrorlist_parsing_and_ranked_formatting.py` | Mirrorlist parse (header/active/comments), probe-URL substitution, ranked formatting top-N semantics, HTTPS-only skip (network-free) |
 | `test_arch_wiki_raw_markup_parsing_and_stanza_preparation.py` | Signed/unsigned sections, stanza + fingerprint extraction, unsigned `SigLevel` injection, markup stripping — all offline fixtures |
 | `test_command_line_entrypoint_usage_help_and_pacman_grouping.py` | `--usage`, `-h`/`--help`, `-V`, parser shape, `pacman …` grouping + legacy aliases, factory exclusion via CLI, `tweaks list/show/errors`, unknown-command handling (temp XDG dirs) |
-| `test_interactive_tui_main_menu_screen_routing.py` | Fake-window routing: main menu → Pacman tabs → tweaks → logs, `Esc` back, quit/save/discard/cancel prompts, tweaks details popup |
+| `test_repository_formatting_and_key_trust_cli.py` | `repos normalize --check/--yes`, dry-run, idempotence, `repos add` canonical metadata + duplicate/usage errors, key-trust dry-run, unknown subcommands → exit 2, clean mirror/wiki errors |
+| `test_interactive_tui_main_menu_screen_routing.py` | Fake-window routing: main menu → Pacman tabs → tweaks → sysctl browser → logs, `Esc` one-level-back, quit/save/discard/cancel prompts, planned-module details popup |
 | `test_cpu_microarchitecture_level_from_flag_sets.py` | Pure x86-64 v1–v4 ladder + host probe sanity |
-| `test_system_tweak_module_registry.py` | All six planned slugs present/unique/honest (status stays PLANNED until a writer lands), safety requirements declared, bootloader covers GRUB+Limine, lookup + listing |
+| `test_system_tweak_module_registry.py` | All six slugs present/unique; sysctl honestly IMPLEMENTED, the rest honestly PLANNED; safety requirements declared, bootloader covers GRUB+Limine, lookup + listing |
+| `test_sysctl_kernel_parameter_module.py` | Parser (comments, `-` ignore-errors, slash keys), directory precedence, persistent merge, live reads + whitespace, drift, deterministic drop-in, plan diff, validated apply, rollback (existing + brand-new file), dry-run touches nothing |
+| `test_audit_log_rotation_and_writer_safety.py` | Audit-log rotation/archive shifting/small-log no-op; writer backup + mode preservation + parent creation + dry-run no-op + fail-closed backup + missing privilege tool |
+| `test_mocked_key_provisioning_and_local_http_benchmark.py` | Mocked PGP paths (keyfile, keyring pkg, keyserver, lsign failure, keyring fallback) and a loopback HTTP fixture proving benchmark ranking + 404 handling without the internet |
 | `test_public_import_paths_and_backwards_compatible_aliases.py` | Verbose class names are canonical; monolith aliases (`AppConfig`, `PacmanConf`, …) still resolve to the same classes |
 
 ## Rules for new tests
@@ -51,7 +58,10 @@ network, root, or your actual `/etc` are bugs wearing a trench coat.
 ./archctl-main.py -V
 ./archctl-main.py pacman repos list
 ./archctl-main.py --dry-run -c /tmp/copy-of-pacman.conf pacman repos toggle core-testing
+./archctl-main.py -c /tmp/copy-of-pacman.conf pacman repos normalize --check
 ./archctl-main.py tweaks list
+./archctl-main.py tweaks sysctl list --drift
+./archctl-main.py --dry-run tweaks sysctl set vm.swappiness 10
 python3 -m unittest discover -s tests -v
 ```
 

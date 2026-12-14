@@ -23,17 +23,20 @@ code by the simple expedient of being wrong being embarrassing.
 - [../README.md](../README.md) — project overview & quick start
 - [../CHANGELOG.md](../CHANGELOG.md) — release-by-release archaeology
 - [../TODO.md](../TODO.md) — the living hit-list, including per-module checklists
-- [../tests/](../tests/) — the executable documentation (62 tests and counting)
+- [../tests/](../tests/) — the executable documentation (128 tests and counting)
+- [../AGENTS.md](../AGENTS.md) — the autonomy charter and house rules for LLM agents
 
 ## The one-paragraph version
 
 `archctl` is a stdlib-only Python TUI/CLI for Arch Linux. Its Pacman
-section manages `pacman.conf` repositories, speed-ranks mirrorlists,
-and safe-adds Arch Wiki unofficial repositories one by one with
-auto-disable on sync failure. Its System Tweaks section is currently a
-registered, documented roadmap (sysctl, `makepkg.conf`, kernel
-cmdline, modprobe, GPU, GRUB/Limine) that writes nothing until each
-module earns diff previews, backups and tests.
+section manages `pacman.conf` repositories (with a standard
+`Name`/`Desc`/`KeyID` metadata header), speed-ranks mirrorlists, handles
+PGP key trust, and safe-adds Arch Wiki unofficial repositories one by
+one with auto-disable on sync failure. Its System Tweaks section has
+`sysctl` implemented end to end (drift view, diff preview, backup,
+`sysctl -p` validation, rollback); `makepkg.conf`, kernel cmdline,
+modprobe, GPU and GRUB/Limine remain registered roadmap entries until
+each earns the same previews, backups and tests.
 
 > "Talk is cheap. Show me the PKGBUILD." — documentation edition: talk
 > is cheap, show me the test.

@@ -5,14 +5,17 @@
 Welcome. Whether you arrived with a keyboard, a prompt window, or both
 plus strong opinions: this page is the house rules. Read
 [architecture-and-module-map.md](architecture-and-module-map.md) for the
-map; this page is about *how we work in the territory*.
+map; this page is about *how we work in the territory*. Agents with
+autonomy should also read [../AGENTS.md](../AGENTS.md) first -- it is the
+operating charter (own the stack, finish the TODO, commit in coherent
+steps, never pretend a module works).
 
 ## Getting started
 
 ```bash
 ./archctl-main.py --usage                       # CLI synopsis
 ./archctl-main.py --dry-run pacman repos list   # safe first run (flags before command!)
-python3 -m unittest discover -s tests -v        # 62 tests, no root, no network
+python3 -m unittest discover -s tests -v        # 128 tests, no root, no external network
 ```
 
 Zero runtime dependencies (stdlib only, Python ≥ 3.10). Dev on the
