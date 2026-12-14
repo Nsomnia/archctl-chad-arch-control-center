@@ -6,11 +6,12 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import re
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from archctl.core_configuration_logging_and_paths.application_constants import APP_NAME, APP_VERSION, WIKI_RAW_URL
 from archctl.core_configuration_logging_and_paths.xdg_config_and_data_directory_paths import xdg_data_dir
@@ -156,10 +157,13 @@ class ArchWikiUnofficialRepositoryCache:
             pass
 
     def save(self) -> None:
-        self.cache_file.write_text(
-            json.dumps({"last_fetched": self.last_fetched, "repos": [asdict(r) for r in self.repos.values()]}, indent=2),
-            encoding="utf-8",
+        """Atomically persist the cache: a half-written JSON file is a sad cache."""
+        payload = json.dumps(
+            {"last_fetched": self.last_fetched, "repos": [asdict(r) for r in self.repos.values()]}, indent=2
         )
+        tmp = self.cache_file.with_name(self.cache_file.name + ".tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, self.cache_file)
 
     def refresh_from_text(self, raw_text: str) -> int:
         merged: Dict[str, ArchWikiUnofficialRepository] = {}

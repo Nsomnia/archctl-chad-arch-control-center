@@ -6,9 +6,22 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Dict, Iterable, List, Optional
 
 from archctl.pacman_repository_management.pacman_conf_repository_stanza import PacmanRepositoryStanza
+
+
+@dataclass
+class PacmanRepositoryFormattingProposal:
+    """One repository whose metadata header/directive spacing would change."""
+
+    repository_name: str
+    problems: List[str] = field(default_factory=list)
+    original_block: str = ""
+    proposed_block: str = ""
+    proposed_leading_comments: List[str] = field(default_factory=list)
+    proposed_lines: List[str] = field(default_factory=list)
+
 
 @dataclass
 class PacmanConfigurationDocument:
@@ -32,25 +45,97 @@ class PacmanConfigurationDocument:
             return ni
         return index
 
+    def scan_repository_formatting_drift(
+        self,
+        known_descriptions: Optional[Dict[str, str]] = None,
+        known_key_ids: Optional[Dict[str, Iterable[str] | str]] = None,
+    ) -> List[PacmanRepositoryFormattingProposal]:
+        """
+        scan_repository_formatting_drift() - Find stanzas missing the standard
+        '#  Name:' / '#  Desc:' / '# KeyID:' header or with wonky spacing.
+        @known_descriptions: Optional lowercase repo name -> Arch Wiki description
+        @known_key_ids: Optional lowercase repo name -> key fingerprint(s)
+        Return: Proposals; apply with apply_repository_formatting_proposals().
+        """
+        descriptions = known_descriptions or {}
+        key_ids = known_key_ids or {}
+        proposals: List[PacmanRepositoryFormattingProposal] = []
+        for repo in self.repos:
+            low = repo.name.lower()
+            desc = descriptions.get(low, "")
+            keys = key_ids.get(low, "")
+            problems = repo.formatting_problems(
+                expected_description=desc or None,
+                expected_key_ids=keys or None,
+            )
+            if not problems:
+                continue
+            lead, lines = repo.render_normalized(description=desc or None, key_ids=keys or None)
+            proposals.append(PacmanRepositoryFormattingProposal(
+                repository_name=repo.name,
+                problems=problems,
+                original_block="\n".join(repo.leading_comments + repo.lines),
+                proposed_block="\n".join(lead + lines),
+                proposed_leading_comments=lead,
+                proposed_lines=lines,
+            ))
+        return proposals
+
+    def apply_repository_formatting_proposals(self, proposals: List[PacmanRepositoryFormattingProposal]) -> int:
+        """Apply proposals from scan_repository_formatting_drift(); return count."""
+        applied = 0
+        for proposal in proposals:
+            repo = self.get_repo(proposal.repository_name)
+            if repo is None:
+                continue
+            repo.leading_comments = list(proposal.proposed_leading_comments)
+            repo.lines = list(proposal.proposed_lines)
+            applied += 1
+        return applied
+
     def add_stanza_block(self, stanza_text: str) -> List[PacmanRepositoryStanza]:
-        """Parse INI stanza snippet and append any repos not yet present."""
-        added = []
+        """Parse INI stanza snippet and append any repos not yet present.
+
+        Inserts exactly one blank separator line when the document already
+        has content (the parsed stanza itself never needs to know whether it
+        landed at the top of an empty file or under someone's 40-repo pile),
+        and keeps a final newline so the file stays POSIX-polite.
+        """
+        added: List[PacmanRepositoryStanza] = []
         for st in parse_pacman_conf(stanza_text).repos:
-            if not st.leading_comments:
-                st.leading_comments = [""]
-            if self.get_repo(st.name) is None:
-                self.repos.append(st)
-                added.append(st)
+            if self.get_repo(st.name) is not None:
+                continue
+            previous_lines = self.repos[-1].lines if self.repos else self.options_lines
+            if previous_lines and previous_lines[-1].strip() and not st.leading_comments[:1] == [""]:
+                st.leading_comments = [""] + st.leading_comments
+            self.repos.append(st)
+            added.append(st)
+        if added:
+            # Trailing prose is emitted after every repo, so keep it visually
+            # detached from the stanza we just appended...
+            if self.trailing_comments and self.trailing_comments[0].strip():
+                self.trailing_comments.insert(0, "")
+            # ...and keep the file ending in exactly one newline's worth of
+            # courtesy (more if the user already had trailing blank lines).
+            if not self.trailing_comments or self.trailing_comments[-1] != "":
+                self.trailing_comments.append("")
         return added
 
     def serialize(self) -> str:
-        """Render PacmanConfigurationDocument back to valid INI file text."""
+        """Render PacmanConfigurationDocument back to valid INI file text.
+
+        Byte-for-byte faithful: lines are stored exactly as they were read
+        (split on '\\n', never splitlines()) so trailing blank lines, CRLF
+        remnants and a missing final newline all survive round-trip. Losing
+        a user's trailing comments is how a "harmless rewrite" becomes a
+        support ticket.
+        """
         out = list(self.options_lines)
         for r in self.repos:
             out.extend(r.leading_comments)
             out.extend(r.lines)
         out.extend(self.trailing_comments)
-        return "\n".join(out).rstrip("\n") + "\n"
+        return "\n".join(out)
 
 
 # Stock /etc/pacman.conf ships this commented documentation example:
@@ -74,7 +159,10 @@ def parse_pacman_conf(raw_text: str) -> PacmanConfigurationDocument:
     Return: Populated PacmanConfigurationDocument instance. The stock "[repo-name]" documentation
     example is kept as a comment, never as a PacmanRepositoryStanza.
     """
-    lines = raw_text.splitlines()
+    # split("\n") rather than splitlines(): we must remember whether the file
+    # ended with a newline and how many blank lines it had, so serialize() can
+    # hand the exact same bytes back. splitlines() eats that evidence.
+    lines = raw_text.split("\n")
     opts, repos, pending = [], [], []
     in_opts, cur = False, None
     re_act = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")

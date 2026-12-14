@@ -10,6 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from archctl.pacman_repository_management.pacman_conf_document_parser_model_and_serializer import (
     parse_pacman_conf,
 )
+from archctl.pacman_repository_management.pacman_conf_repository_stanza import (
+    PacmanRepositoryStanza,
+)
 
 SAMPLE = """\
 #
@@ -91,6 +94,52 @@ class PacmanConfRoundTripTogglingAndReordering(unittest.TestCase):
     def test_move_repo_at_boundary_is_a_noop(self):
         self.assertEqual(self.conf.move_repo(0, -1), 0)
         self.assertEqual(self.conf.repos[0].name, "core-testing")
+
+    def test_round_trip_preserves_trailing_blanks_crlf_and_missing_final_newline(self):
+        # Regression: serialize() used to rstrip("\n") + "\n", silently eating
+        # trailing blank lines (and a missing final newline is also a choice).
+        for text in (
+            "[core]\nInclude = /etc/pacman.d/mirrorlist\n\n\n",
+            "[core]\nInclude = /etc/pacman.d/mirrorlist",
+            "[core]\r\nInclude = /etc/pacman.d/mirrorlist\r\n",
+            "",
+        ):
+            self.assertEqual(parse_pacman_conf(text).serialize(), text, repr(text))
+
+    def test_add_stanza_separates_from_previous_repo_and_keeps_final_newline(self):
+        conf = parse_pacman_conf("[core]\nInclude = /etc/pacman.d/mirrorlist\n")
+        conf.add_stanza_block("[extra]\nServer = https://example.invalid/$arch\n")
+        out = conf.serialize()
+        self.assertIn("[core]\nInclude = /etc/pacman.d/mirrorlist\n\n[extra]\n", out)
+        self.assertTrue(out.endswith("\n"))
+
+    def test_add_stanza_to_empty_document_has_no_leading_blank_line(self):
+        conf = parse_pacman_conf("")
+        conf.add_stanza_block("[extra]\nServer = https://example.invalid/$arch\n")
+        out = conf.serialize()
+        self.assertTrue(out.startswith("[extra]\n"), out)
+        self.assertTrue(out.endswith("\n"))
+
+    def test_add_stanza_keeps_comment_only_prose_detached_after_stanza(self):
+        conf = parse_pacman_conf("# just prose\n")
+        conf.add_stanza_block("[extra]\nServer = https://example.invalid/$arch\n")
+        out = conf.serialize()
+        self.assertIn("Server = https://example.invalid/$arch\n\n# just prose\n", out)
+
+    def test_blank_line_closes_disabled_stanza_by_design(self):
+        # Documented decision (TODO "Disabled-stanza parser"): a blank line ends
+        # a commented stanza, so following prose is not swallowed as directives.
+        text = "#[foo]\n#Server = https://example.invalid/$arch\n\n# trailing prose\n[core]\nInclude = /etc/pacman.d/mirrorlist\n"
+        conf = parse_pacman_conf(text)
+        self.assertEqual([r.name for r in conf.repos], ["foo", "core"])
+        self.assertEqual(conf.get_repo("foo").directives(), ["Server = https://example.invalid/$arch"])
+        self.assertEqual(conf.serialize(), text)
+
+    def test_double_commented_lines_are_not_directives(self):
+        repo = PacmanRepositoryStanza(
+            "foo", False, ["#[foo]", "## just prose", "#Server = https://example.invalid/$arch"],
+        )
+        self.assertEqual(repo.directives(), ["Server = https://example.invalid/$arch"])
 
     def test_replace_servers_with_include_swaps_first_and_drops_rest(self):
         extra = self.conf.get_repo("extra")
