@@ -48,7 +48,13 @@ from archctl.system_probes_and_privileged_execution.privileged_command_runner_an
 class PublicImportPathsAndBackwardsCompatibleAliases(unittest.TestCase):
     def test_package_version_exports(self):
         self.assertEqual(archctl.APP_NAME, "archctl")
-        self.assertEqual(archctl.APP_VERSION, "0.2.0-btw")
+        self.assertEqual(archctl.APP_VERSION, "0.3.0-btw")
+
+    def test_version_stays_in_lockstep_across_pyproject_and_pkgbuild(self):
+        root = Path(__file__).resolve().parent.parent
+        base_version = archctl.APP_VERSION.split("-")[0]
+        self.assertIn(f'version = "{base_version}"', (root / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertIn(f"pkgver={base_version}", (root / "PKGBUILD").read_text(encoding="utf-8"))
 
     def test_old_names_are_aliases_not_copies(self):
         self.assertIs(AppConfig, ArchctlPersistentApplicationConfiguration)

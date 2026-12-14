@@ -53,7 +53,7 @@ def get_system_tweak_module_definition_by_slug(slug: str) -> Optional[SystemTwea
 def format_system_tweak_module_registry_for_human_readers() -> str:
     """Render the registry as plain text for `archctl tweaks list` and docs."""
     lines: List[str] = [
-        "System tweak modules (registered roadmap -- none of these write to the system yet):",
+        "System tweak modules (sysctl is implemented; the rest are registered roadmap):",
         "",
     ]
     for m in PLANNED_SYSTEM_TWEAK_MODULE_DEFINITIONS:

@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Arch packaging (makepkg)
+src/
+pkg/
+*.pkg.tar.*
+archctl-*.tar.gz

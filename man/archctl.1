@@ -1,0 +1,197 @@
+.\" SPDX-License-Identifier: GPL-2.0-only
+.\" archctl(1) -- keep in sync with docs/cli-reference.md
+.TH ARCHCTL 1 "2026-12-13" "archctl 0.3.0-btw" "User Commands"
+.SH NAME
+archctl \- Arch Linux system control centre: pacman repositories, mirrorlists,
+unofficial-repo provisioning and sysctl tweaks
+.SH SYNOPSIS
+.B archctl
+[\fIGLOBAL FLAGS\fR] [\fICOMMAND\fR [\fISUBARGS\fR]]
+.br
+.B archctl
+\fB\-\-help\fR | \fB\-h\fR | \fB\-\-usage\fR | \fB\-V\fR
+.SH DESCRIPTION
+.B archctl
+is a standard-library-only Python curses TUI and CLI for managing an Arch
+Linux system: repository stanzas in
+.IR pacman.conf ,
+mirrorlists, Arch Wiki unofficial repositories (including PGP key
+provisioning and one-by-one sync validation), and persistent kernel
+parameters under
+.IR /etc/sysctl.d .
+.PP
+Global flags must precede the command (the subargument parser is a
+remainder, so repository names and paths survive untouched).
+.PP
+Running with no command launches the interactive TUI. The TUI requires a
+real terminal on standard input and output.
+.SH COMMANDS
+.TP
+.B tui
+Launch the interactive TUI (default). Main menu: Pacman, System Tweaks,
+Logs & About, Quit.
+.TP
+.B pacman repos list
+List repository stanzas in file order with enabled state and
+Server/Include source.
+.TP
+.B pacman repos toggle \fIREPO\fR
+Comment out or uncomment a repository stanza.
+.TP
+.B pacman repos move \fIREPO\fR \fIPOS\fR
+Reorder repository priority; \fIPOS\fR is a zero-based index, \fBup\fR or
+\fBdown\fR.
+.TP
+.B pacman repos add \fINAME\fR \fB\-\-server\fR \fIURL\fR|\fB\-\-include\fR \fIPATH\fR [\fB\-\-siglevel\fR \fILVL\fR] [\fB\-\-desc\fR \fITEXT\fR] [\fB\-\-key-id\fR \fIID\fR] [\fB\-\-trust-key\fR] [\fB\-\-sync\fR] [\fB\-\-yes\fR]
+Append a canonically formatted stanza (Name/Desc/KeyID header included).
+With \fB\-\-trust-key\fR the given key is received from the configured
+keyservers and locally signed first. \fB\-\-sync\fR runs
+.BR "pacman \-Sy" .
+.TP
+.B pacman repos normalize [\fB\-\-check\fR|\fB\-\-yes\fR]
+Scan stanzas for the standard metadata header and canonical
+.RI "Key = value" spacing; show a unified diff.
+.B \-\-check
+writes nothing and exits 1 on drift.
+.B \-\-yes
+applies without prompting.
+.TP
+.B pacman mirrors list
+List mirrorlist files under
+.IR /etc/pacman.d .
+.TP
+.B pacman mirrors rank \fIFILE\fR
+Benchmark mirrors concurrently and rewrite the file with the fastest
+reachable mirrors enabled, annotating speed and latency; unreachable
+mirrors are preserved as comments.
+.TP
+.B pacman mirrors convert \fIREPO\fR
+Replace
+.B Server=
+directives with an
+.B Include=
+pointing at the best mirrorlist candidate.
+.TP
+.B pacman wiki fetch
+Download and parse the Arch Wiki unofficial repository page into the XDG
+cache.
+.TP
+.B pacman wiki list [\fB\-\-all\fR]
+List cached repositories not present in
+.I pacman.conf
+(all of them with
+.BR \-\-all ).
+.TP
+.B pacman wiki add \fINAME\fR...
+Provision each repository one at a time: keys, keyrings and mirrorlists,
+append the stanza, validate with
+.BR "pacman \-Sy" .
+A repository that fails is commented out with a dated reason and the
+batch continues. Exit status 2 if any repository failed.
+.TP
+.B pacman keys trust \fIKEYID\fR...
+Receive each key from the configured keyservers and locally sign it
+.RB ( "pacman-key \-\-recv-keys" " then " "\-\-lsign\-key" ).
+.TP
+.B tweaks list
+List the registered system-tweak modules and their honest status.
+.TP
+.B tweaks show \fISLUG\fR
+Detail one module: targets and safety requirements.
+.TP
+.B tweaks sysctl list [\fB\-\-all\fR] [\fB\-\-drift\fR]
+Show persistent versus live values. \fB\-\-all\fR includes live-only keys;
+\fB\-\-drift\fR shows only persistent/live mismatches.
+.TP
+.B tweaks sysctl show \fIKEY\fR
+Show live value, persistent value, source file and drift for one key.
+.TP
+.B tweaks sysctl set [\fB\-\-yes\fR] [\fB\-\-no-validate\fR] [\fB\-\-dropin\fR \fIPATH\fR] \fIKEY\fR \fIVALUE\fR
+Preview a unified diff for archctl's numbered drop-in, then (with
+confirmation or \fB\-\-yes\fR) back it up, write it, and validate with
+.BR "sysctl \-p" .
+A rejected drop-in is rolled back.
+.TP
+.B logs tail [\fIN\fR]
+Print the last \fIN\fR lines (default 50) of the persistent audit log.
+.TP
+.B logs path
+Print the audit log path and its rotated archives.
+.SH GLOBAL OPTIONS
+.TP
+.B \-h, \-\-help
+Full nested overview; wins if both help and usage are given.
+.TP
+.B \-\-usage
+Pocket synopsis.
+.TP
+.B \-V, \-\-version
+Print version and detected x86-64 CPU level.
+.TP
+.BI \-c,\ \-\-config\ PACMAN_CONF
+Target pacman.conf (default
+.IR /etc/pacman.conf ).
+.TP
+.BI \-\-wiki\-file\ FILE
+Parse Arch Wiki raw markup from a local file instead of HTTPS.
+.TP
+.B \-\-dry\-run
+Simulate privileged writes and pacman invocations; touch nothing, not even
+backups.
+.TP
+.B \-\-no\-color
+Disable ANSI colour (also honours
+.BR NO_COLOR ).
+.TP
+.B \-\-ascii
+Force ASCII box drawing.
+.SH FILES
+.TP
+.I ~/.config/archctl/config.json
+Persistent settings (target pacman.conf, mirror probe settings, keyservers,
+audit log rotation, sysctl drop-in path).
+.TP
+.I ~/.local/share/archctl/unofficial_repos.json
+Arch Wiki repository cache with per-repository sync history.
+.TP
+.I ~/.local/share/archctl/archctl.log
+Audit log; rotated to
+.IR archctl.log.1 ,
+.I .2
+at startup when oversized.
+.TP
+.I ~/.local/share/archctl/backups/
+Timestamped backups of every overwritten system file.
+.TP
+.I /etc/sysctl.d/99-archctl.conf
+The only sysctl file archctl writes (configurable).
+.SH EXAMPLES
+.EX
+archctl --usage
+archctl pacman repos list
+archctl --dry-run pacman wiki add chaotic-aur
+archctl pacman repos add archzfs --desc "zfs support" \e
+    --siglevel Required --trust-key \e
+    --key-id 3A9917BF0DED5C13F69AC68FABEC0A1208037BE9 \e
+    --server https://github.com/archzfs/archzfs/releases/download/experimental --yes
+archctl tweaks sysctl list --drift
+archctl --dry-run tweaks sysctl set vm.swappiness 10
+archctl logs tail 20
+.EE
+.SH EXIT STATUS
+0 success; 1 operational failure (not found, write failed, non-TTY TUI);
+2 usage error (unknown command or subcommand, bad arguments) or a failed
+repository batch.
+.SH SEE ALSO
+.BR pacman (8),
+.BR pacman.conf (5),
+.BR sysctl (8),
+.BR sysctl.d (5),
+.BR makepkg (8)
+.PP
+Full documentation:
+.I docs/
+in the source tree.
+.SH BUGS
+Unofficial repositories are not vetted by Arch developers. Report archctl
+bugs upstream; if a third-party repo breaks, you keep both pieces.

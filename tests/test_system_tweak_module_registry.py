@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from archctl.system_tweaks_and_performance_optimization import (
     PLANNED_SYSTEM_TWEAK_MODULE_DEFINITIONS,
+    SYSTEM_TWEAK_STATUS_IMPLEMENTED,
     SYSTEM_TWEAK_STATUS_PLANNED_NOT_YET_IMPLEMENTED,
     format_system_tweak_module_registry_for_human_readers,
     get_system_tweak_module_definition_by_slug,
@@ -25,10 +26,15 @@ class SystemTweakModuleRegistry(unittest.TestCase):
         slugs = [m.slug for m in PLANNED_SYSTEM_TWEAK_MODULE_DEFINITIONS]
         self.assertEqual(len(slugs), len(set(slugs)))
 
-    def test_every_module_is_honestly_planned(self):
+    def test_module_statuses_are_honest(self):
         # The day a module starts writing to the system, this test must be
         # updated in the same commit as the writer + its tests. No sneaking.
+        by_slug = {m.slug: m for m in PLANNED_SYSTEM_TWEAK_MODULE_DEFINITIONS}
+        self.assertEqual(by_slug["sysctl"].implementation_status, SYSTEM_TWEAK_STATUS_IMPLEMENTED)
+        self.assertIn("IMPLEMENTED", by_slug["sysctl"].status_label())
         for m in PLANNED_SYSTEM_TWEAK_MODULE_DEFINITIONS:
+            if m.slug == "sysctl":
+                continue
             self.assertEqual(m.implementation_status, SYSTEM_TWEAK_STATUS_PLANNED_NOT_YET_IMPLEMENTED, m.slug)
             self.assertIn("PLANNED", m.status_label())
 

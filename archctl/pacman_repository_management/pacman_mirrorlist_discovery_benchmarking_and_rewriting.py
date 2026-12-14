@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from archctl.core_configuration_logging_and_paths.application_constants import (
     APP_NAME,
@@ -164,6 +164,10 @@ def benchmark_single_mirror(entry: PacmanMirrorlistEntry, mirrorlist_name: str, 
                 entry.error = "Empty payload"
     except urllib.error.HTTPError as exc:
         entry.ok, entry.error = False, f"HTTP {exc.code}"
+        try:
+            exc.close()
+        except Exception:
+            pass
     except Exception as exc:
         entry.ok, entry.error = False, str(exc)[:48]
     return entry
@@ -177,7 +181,9 @@ def benchmark_mirrors(
 ) -> List[PacmanMirrorlistEntry]:
     """Concurrently benchmark & rank mirrors fastest-first."""
     targets = [e for e in entries if not cfg.https_only_mirrors or e.url.lower().startswith("https://")]
-    skipped = [e for e in entries if e not in targets]
+    # Identity, not equality: two identical-looking entries are still two
+    # mirrors, and a dataclass == would happily swap their fates.
+    skipped = [e for e in entries if all(e is not t for t in targets)]
     for s in skipped:
         s.ok, s.error = False, "Skipped (non-HTTPS)"
 

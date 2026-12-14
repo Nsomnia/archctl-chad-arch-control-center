@@ -17,6 +17,9 @@ from typing import Tuple
 # the system. The day a module gains a writer, it must first gain tests,
 # backups and a diff preview; see docs/system-tweaks-and-performance-roadmap.md.
 SYSTEM_TWEAK_STATUS_PLANNED_NOT_YET_IMPLEMENTED = "planned-not-yet-implemented"
+# Earned, not declared: read path + diff preview + backup + owning-tool
+# validation + dry-run + tests all landed in the same change.
+SYSTEM_TWEAK_STATUS_IMPLEMENTED = "implemented"
 
 # Innate safety rules every future tweak writer must honour. Restating them
 # here means a new module starts from "paranoid" instead of "hopeful".
@@ -56,4 +59,6 @@ class SystemTweakModuleDefinition:
         """Return a short, honest status label for menus and listings."""
         if self.implementation_status == SYSTEM_TWEAK_STATUS_PLANNED_NOT_YET_IMPLEMENTED:
             return "PLANNED (read-only roadmap entry; writes nothing)"
+        if self.implementation_status == SYSTEM_TWEAK_STATUS_IMPLEMENTED:
+            return "IMPLEMENTED (read + diff preview + validated writes)"
         return self.implementation_status.upper()

@@ -146,13 +146,22 @@ class InteractiveTuiMainMenuScreenRouting(unittest.TestCase):
         self.assertIn("sysctl", rendered)
         self.assertIn("PLANNED", rendered)
 
-    def test_tweaks_enter_shows_details_popup(self):
+    def test_tweaks_enter_on_planned_module_shows_details_popup(self):
         self.press(ord("j"))
-        self.press(10)
+        self.press(10)               # open System Tweaks
+        self.press(ord("j"))         # sysctl -> makepkg-conf (planned)
         with mock.patch.object(tui_module, "draw_popup_box") as popup:
             self.press(10)
             popup.assert_called_once()
-            self.assertIn("sysctl", popup.call_args[0][1])
+            self.assertIn("makepkg-conf", popup.call_args[0][1])
+
+    def test_tweaks_enter_on_sysctl_opens_parameter_browser_and_esc_steps_back(self):
+        self.press(ord("j"))
+        self.press(10)               # System Tweaks
+        self.press(10)               # sysctl (first module)
+        self.assertEqual(self.ctl.screen, "tweaks-sysctl")
+        self.press(27)               # Esc: back to tweaks, not all the way out
+        self.assertEqual(self.ctl.screen, "tweaks")
 
     def test_logs_screen_via_main_menu(self):
         self.press(ord("j"))

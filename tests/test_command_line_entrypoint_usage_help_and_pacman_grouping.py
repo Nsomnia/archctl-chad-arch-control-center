@@ -111,6 +111,23 @@ class CommandLineEntrypointUsageHelpAndPacmanGrouping(unittest.TestCase):
         rc, _, _ = self.run_main(["-c", str(self.conf_path), "pacman", "repos", "toggle", "repo-name"])
         self.assertEqual(rc, 1)
 
+    # -- logs (persistent audit trail) ------------------------------------------------
+    def test_logs_tail_and_path(self):
+        log = Path(os.environ["XDG_DATA_HOME"]) / "archctl" / "archctl.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("one\ntwo\nthree\n", encoding="utf-8")
+        rc, out, _ = self.run_main(["logs", "tail", "2"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.splitlines(), ["two", "three"])
+        rc, out, _ = self.run_main(["logs", "path"])
+        self.assertEqual(rc, 0)
+        self.assertIn(str(log), out)
+
+    def test_logs_unknown_action_is_usage_error(self):
+        rc, _, err = self.run_main(["logs", "frobnicate"])
+        self.assertEqual(rc, 2)
+        self.assertIn("logs tail", err)
+
     # -- tweaks (read-only roadmap) ---------------------------------------------------
     def test_tweaks_list(self):
         rc, out, _ = self.run_main(["tweaks", "list"])

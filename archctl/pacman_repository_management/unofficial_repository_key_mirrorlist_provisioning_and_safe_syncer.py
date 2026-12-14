@@ -78,6 +78,48 @@ def extract_gpg_fingerprints(key_bytes: bytes) -> List[str]:
         return []
 
 
+def receive_and_locally_sign_keys(
+    key_ids: List[str],
+    cfg: ArchctlPersistentApplicationConfiguration,
+    runner: ArchctlPrivilegedCommandRunner,
+    log_cb: Callable[[str], None],
+) -> Tuple[bool, str]:
+    """
+    receive_and_locally_sign_keys() - The ArchZFS-recommended dance, generalised
+    @key_ids: Fingerprints/short IDs to receive and locally sign
+    @cfg: Configuration supplying ordered keyservers
+    @runner: ArchctlPrivilegedCommandRunner for pacman-key
+    @log_cb: Live status callback
+    Return: (success, detail).
+
+    This is `pacman-key --recv-keys <id> [--keyserver ...]` followed by
+    `pacman-key --lsign-key <id>` -- receiving without locally signing leaves
+    the key untrusted and the repo failing to sync, which is exactly the
+    "worked on my machine" bug this helper exists to prevent.
+    """
+    for kid in key_ids:
+        received = False
+        last_error = ""
+        for keyserver in cfg.keyservers:
+            log_cb(f"Receiving {kid} from {keyserver}...")
+            rc, _, err = runner.run(["pacman-key", "--recv-keys", kid, "--keyserver", keyserver], need_root=True, timeout=60)
+            if rc == 0:
+                received = True
+                break
+            last_error = (err or f"rc={rc}").strip()
+        if not received:
+            return False, f"Keyserver fetch failed for {kid}: {last_error}"
+        rc, _, err = runner.run(["pacman-key", "--lsign-key", kid], need_root=True, timeout=30)
+        if rc != 0:
+            return False, f"lsign failed for {kid}: {(err or f'rc={rc}').strip()}"
+        if getattr(runner, "dry_run", False):
+            log_cb(f"[dry-run] Would locally sign {kid}.")
+        else:
+            log_cb(f"Key {kid} received and locally signed.")
+    suffix = " (dry-run)" if getattr(runner, "dry_run", False) else ""
+    return True, f"Trusted {len(key_ids)} key(s){suffix}"
+
+
 def provision_repo_keys(repo: ArchWikiUnofficialRepository, cfg: ArchctlPersistentApplicationConfiguration, runner: ArchctlPrivilegedCommandRunner, log_cb: Callable[[str], None]) -> Tuple[bool, str]:
     """
     provision_repo_keys() - Handle all Arch Wiki PGP key & keyring methods
@@ -111,7 +153,9 @@ def provision_repo_keys(repo: ArchWikiUnofficialRepository, cfg: ArchctlPersiste
                 except OSError:
                     pass
 
-    kf_cands = list(repo.keyfiles)
+    # Keyring URLs that are not packages are usually bare key files in a
+    # trench coat; feed them through the keyfile importer below.
+    kf_cands = list(repo.keyfiles) + [u for u in repo.keyring_urls if ".pkg.tar" not in u]
     if not kf_cands and "download.opensuse.org" in repo.conf_block:
         if m := re.search(r"Server\s*=\s*(https://download\.opensuse\.org/\S+)", repo.conf_block):
             base = m.group(1).replace("$arch", detect_host_arch()).rstrip("/")
@@ -125,22 +169,26 @@ def provision_repo_keys(repo: ArchWikiUnofficialRepository, cfg: ArchctlPersiste
                 fps = extract_gpg_fingerprints(kb) or repo.key_ids
                 for fp in fps[:2]:
                     runner.run(["pacman-key", "--lsign-key", fp], need_root=True, timeout=30)
-                return True, "Keyfile imported & signed"
+                suffix = " (dry-run)" if getattr(runner, "dry_run", False) else ""
+                return True, f"Keyfile imported & signed{suffix}"
             log_cb(f"pacman-key --add failed: {err.strip()}")
 
+    key_failure = ""
     if repo.key_ids:
-        for kid in repo.key_ids:
-            for ks in cfg.keyservers:
-                log_cb(f"Receiving {kid} from {ks}...")
-                rc, _, _ = runner.run(["pacman-key", "--recv-keys", kid, "--keyserver", ks], need_root=True, timeout=30)
-                if rc == 0:
-                    rc2, _, err2 = runner.run(["pacman-key", "--lsign-key", kid], need_root=True, timeout=30)
-                    return (True, f"Key {kid} signed") if rc2 == 0 else (False, f"lsign failed: {err2.strip()}")
-        return False, f"Keyserver fetch failed for {','.join(repo.key_ids)}"
+        ok, detail = receive_and_locally_sign_keys(repo.key_ids, cfg, runner, log_cb)
+        if ok:
+            return True, detail
+        key_failure = detail
+        log_cb(f"Key receive/sign failed: {detail}")
 
     if repo.keyring_pkgs:
+        # A keyring package is the distro-blessed fallback when raw key
+        # retrieval fails; defer the actual install to the caller, which has
+        # the pacman.conf context needed to trust it.
         log_cb(f"Deferred keyring pkg(s): {', '.join(repo.keyring_pkgs)}")
         return True, f"Deferred keyring: {', '.join(repo.keyring_pkgs)}"
+    if key_failure:
+        return False, key_failure
     return True, "No key metadata"
 
 
@@ -190,38 +238,53 @@ def safe_add_unofficial_repos(
     """
     outcomes: Dict[str, Tuple[bool, str]] = {}
     target = Path(cfg.pacman_conf)
+    dry_run = bool(getattr(runner, "dry_run", False))
+
+    def record_sync_status(repo: ArchWikiUnofficialRepository, status: str, now: str, error: str) -> None:
+        """Update in-memory history, and persist it only for real runs."""
+        repo.sync_status, repo.last_checked, repo.last_error = status, now, error
+        if not dry_run:
+            wiki_cache.save()
 
     for idx, repo in enumerate(selected, 1):
-        log_cb(f"=== [{idx}/{len(selected)}] Provisioning '{repo.name}' ===")
+        log_cb(f"=== [{idx}/{len(selected)}] Provisioning '{repo.name}'{ ' [DRY-RUN]' if dry_run else ''} ===")
         now = datetime.datetime.now().isoformat(timespec="seconds")
 
         k_ok, k_msg = provision_repo_keys(repo, cfg, runner, log_cb)
         if not k_ok:
-            repo.sync_status, repo.last_checked, repo.last_error = "failed", now, k_msg
-            wiki_cache.save()
+            record_sync_status(repo, "failed", now, k_msg)
             outcomes[repo.name] = (False, k_msg)
             continue
 
         stanza_txt = prepare_stanza_text(repo)
         if not stanza_txt:
             msg = "No pacman.conf stanza found on wiki"
-            repo.sync_status, repo.last_checked, repo.last_error = "failed", now, msg
-            wiki_cache.save()
+            record_sync_status(repo, "failed", now, msg)
             outcomes[repo.name] = (False, msg)
             continue
 
         stanza_txt = provision_wiki_mirrorlist(repo, stanza_txt, runner, log_cb)
         added = conf.add_stanza_block(stanza_txt)
         if not added:
+            log_cb(f"SKIP: '{repo.name}' is already present in pacman.conf.")
             outcomes[repo.name] = (True, "Already present in pacman.conf")
             continue
+        for added_stanza in added:
+            # Stamp the standard machine-readable header (Name/Desc/KeyID)
+            # the moment a repo enters pacman.conf, so every entry archctl
+            # writes is already normalised instead of needing a cleanup pass.
+            added_stanza.set_metadata(
+                name=repo.name,
+                description=repo.description,
+                key_ids=repo.key_ids,
+            )
+            added_stanza.normalize_directive_spacing()
 
         ok_w, msg_w = runner.write_system_file(target, conf.serialize(), backup=cfg.auto_backup)
         if not ok_w:
             for st in added:
                 st.set_enabled(False, reason=msg_w)
-            repo.sync_status, repo.last_checked, repo.last_error = "failed", now, msg_w
-            wiki_cache.save()
+            record_sync_status(repo, "failed", now, msg_w)
             outcomes[repo.name] = (False, msg_w)
             continue
 
@@ -239,10 +302,9 @@ def safe_add_unofficial_repos(
         log_cb(f"Syncing pacman DB to verify '{repo.name}'...")
         rc, out, err = runner.run(["pacman", "-Sy", "--noconfirm", "--config", str(target)], need_root=True, timeout=90)
         if rc == 0:
-            log_cb(f"VALIDATED: '{repo.name}' synced cleanly.")
-            repo.sync_status, repo.last_checked, repo.last_error = "valid", now, ""
-            wiki_cache.save()
-            outcomes[repo.name] = (True, "Synced & validated")
+            log_cb(f"{'WOULD VALIDATE' if dry_run else 'VALIDATED'}: '{repo.name}' synced cleanly.")
+            record_sync_status(repo, "valid", now, "")
+            outcomes[repo.name] = (True, "Synced & validated (dry-run)" if dry_run else "Synced & validated")
         else:
             tail = (err or out or f"exit {rc}").strip().splitlines()[-1][:72]
             reason = f"failed to sync on {datetime.date.today()} (rc={rc}: {tail})"
@@ -250,8 +312,7 @@ def safe_add_unofficial_repos(
             for st in added:
                 st.set_enabled(False, reason=reason)
             runner.write_system_file(target, conf.serialize(), backup=False)
-            repo.sync_status, repo.last_checked, repo.last_error = "failed", now, reason
-            wiki_cache.save()
+            record_sync_status(repo, "failed", now, reason)
             outcomes[repo.name] = (False, reason)
 
     return outcomes

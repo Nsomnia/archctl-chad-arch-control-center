@@ -7,7 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 
 APP_NAME = "archctl"
-APP_VERSION = "0.2.0-btw"
+APP_VERSION = "0.3.0-btw"
 WIKI_RAW_URL = "https://wiki.archlinux.org/title/Unofficial_user_repositories?action=raw"
 DEFAULT_PACMAN_CONF = Path("/etc/pacman.conf")
 DEFAULT_PACMAN_DIR = Path("/etc/pacman.d")

@@ -5,11 +5,13 @@ from __future__ import annotations
 """The curses TUI: main menu -> Pacman section (repos/mirrors/wiki), tweaks, logs."""
 
 import curses
+import queue
 import random
 import textwrap
+import threading
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, Callable, List, Optional, Tuple, TypeVar
 
 from archctl.core_configuration_logging_and_paths.application_constants import (
     APP_NAME,
@@ -38,6 +40,7 @@ from archctl.pacman_repository_management.pacman_conf_document_parser_model_and_
     PacmanConfigurationDocument,
 )
 from archctl.pacman_repository_management.pacman_mirrorlist_discovery_benchmarking_and_rewriting import (
+    PacmanMirrorlistEntry,
     benchmark_mirrors,
     discover_mirrorlist_files,
     format_ranked_mirrorlist,
@@ -57,9 +60,17 @@ from archctl.system_probes_and_privileged_execution.cpu_microarchitecture_and_ho
 from archctl.system_probes_and_privileged_execution.privileged_command_runner_and_atomic_system_file_writer import (
     ArchctlPrivilegedCommandRunner,
 )
+from archctl.system_tweaks_and_performance_optimization.sysctl_kernel_parameter_tweak_module import (
+    SysctlParameterReport,
+    apply_sysctl_dropin_write_plan,
+    build_sysctl_dropin_write_plan,
+    build_sysctl_parameter_reports,
+)
 from archctl.system_tweaks_and_performance_optimization.system_tweak_module_registry import (
     PLANNED_SYSTEM_TWEAK_MODULE_DEFINITIONS,
 )
+
+_T = TypeVar("_T")
 
 class ArchctlInteractiveCursesController:
     """class ArchctlInteractiveCursesController - Main curses application controller."""
@@ -69,7 +80,7 @@ class ArchctlInteractiveCursesController:
     # its own screen, and System Tweaks is the planned-modules showcase.
     MAIN_MENU_ITEMS = [
         ("pacman", "Pacman", "Repository management, mirrorlist rater & Arch Wiki repos"),
-        ("tweaks", "System Tweaks & Performance", "sysctl | makepkg.conf | kernel cmdline | modprobe | GPU | GRUB/Limine (planned)"),
+        ("tweaks", "System Tweaks & Performance", "sysctl (live) | makepkg.conf | kernel cmdline | modprobe | GPU | GRUB/Limine"),
         ("logs", "Logs & About", "Audit log, session info and fresh nerd quips"),
         ("quit", "Quit", "Unsaved-edit prompts included, as is tradition"),
     ]
@@ -90,6 +101,9 @@ class ArchctlInteractiveCursesController:
         self.mirror_row_cur = self.mirror_row_scroll = 0
         self.wiki_show_all, self.wiki_filter, self.wiki_cur, self.wiki_scroll, self.wiki_selected = False, "", 0, 0, set()
         self.log_scroll = 0
+        self.sysctl_reports: List[SysctlParameterReport] = []
+        self.sysctl_cur = self.sysctl_scroll = 0
+        self.sysctl_show_all_live = False
 
     def run(self) -> None:
         curses.curs_set(0)
@@ -124,9 +138,13 @@ class ArchctlInteractiveCursesController:
             return self._handle_main_menu_key(ch)
         if ch in (ord("q"), ord("Q")):
             return self._confirm_quit_with_unsaved_edits()
-        if ch == 27:  # Esc: back to the main menu, edits stay dirty-but-safe
-            self.screen = "main-menu"
-            self.status_msg = "Main menu. Pacman section saved nothing yet -- check [UNSAVED*] up top." if self.dirty_conf else "Main menu."
+        if ch == 27:  # Esc: one level back, edits stay dirty-but-safe
+            if self.screen == "tweaks-sysctl":
+                self.screen = "tweaks"
+                self.status_msg = "System Tweaks. Esc again = main menu."
+            else:
+                self.screen = "main-menu"
+                self.status_msg = "Main menu. Pacman section saved nothing yet -- check [UNSAVED*] up top." if self.dirty_conf else "Main menu."
             return False
         if self.screen == "pacman":
             if ch == 9:
@@ -141,6 +159,11 @@ class ArchctlInteractiveCursesController:
                 self._handle_mirrors_key(ch)
             else:
                 self._handle_wiki_key(ch)
+        elif self.screen == "tweaks-sysctl":
+            if ch == ord("?"):
+                self._show_help_modal()
+            else:
+                self._handle_sysctl_key(ch)
         elif self.screen == "tweaks":
             if ch == ord("?"):
                 self._show_help_modal()
@@ -171,7 +194,7 @@ class ArchctlInteractiveCursesController:
             self.screen = slug
             self.status_msg = {
                 "pacman": "Pacman section: repos, mirrorlist rater and Arch Wiki repos. Esc = main menu.",
-                "tweaks": "System Tweaks: registered roadmap modules (planned, write-free -- for now).",
+                "tweaks": "System Tweaks: sysctl is live; the rest are registered roadmap.",
                 "logs": "Logs & About: audit trail and dangerously fresh nerd quips.",
             }[slug]
         return False
@@ -185,11 +208,89 @@ class ArchctlInteractiveCursesController:
             self.tweak_cur = (self.tweak_cur - 1) % len(mods)
         elif ch in (10, 13, ord("i")):
             m = mods[self.tweak_cur]
+            if m.slug == "sysctl":
+                self._open_sysctl_browser()
+                return
             draw_popup_box(self.stdscr, f"Tweak module: {m.slug}", [
                 m.display_name, f"Status: {m.status_label()}", "", m.short_description, "",
                 "Targets:", *[f"  - {t}" for t in m.target_files_and_tools], "",
                 "Safety requirements before any writer lands:", *[f"  - {s}" for s in m.safety_requirements], "",
                 f"({m.humour_note})" if m.humour_note else "",
+            ])
+
+    # -- Implemented tweak: sysctl parameter browser --
+    def _open_sysctl_browser(self) -> None:
+        selected_key = self.sysctl_reports[self.sysctl_cur].key if self.sysctl_reports else None
+        self.status_msg = "Reading /proc/sys and sysctl.d ..."
+        self.draw()
+        self.sysctl_reports = build_sysctl_parameter_reports(include_all_live=self.sysctl_show_all_live)
+        # Refresh/toggle should not teleport the cursor back to the top.
+        self.sysctl_cur = next((i for i, r in enumerate(self.sysctl_reports) if r.key == selected_key), 0)
+        self.sysctl_scroll = max(0, self.sysctl_cur - 5)
+        self.screen = "tweaks-sysctl"
+        self.status_msg = f"Sysctl browser: {len(self.sysctl_reports)} parameter(s). Drop-in: {self.cfg.sysctl_dropin}"
+
+    def _draw_sysctl_view(self, ys: int, ye: int, w: int) -> None:
+        reports = self.sysctl_reports
+        mode = "ALL LIVE" if self.sysctl_show_all_live else "PERSISTENT"
+        safe_addstr(self.stdscr, ys, 1, f"SYSCTL -- {mode} parameters | drop-in: {self.cfg.sysctl_dropin}"[: w - 2],
+                    curses.A_BOLD | curses.color_pair(ArchctlCursesColorPalette.ACCENT))
+        safe_addstr(self.stdscr, ys + 1, 1, f"{'KEY':<38} {'LIVE':<22} {'PERSISTENT':<22} {'DRIFT':<5} SOURCE", curses.A_BOLD)
+        if not reports:
+            safe_addstr(self.stdscr, ys + 3, 2, "No parameters found (is /proc mounted?).")
+            return
+        vh = max(1, ye - ys - 3)
+        self.sysctl_cur = max(0, min(self.sysctl_cur, len(reports) - 1))
+        self.sysctl_scroll = min(self.sysctl_scroll, self.sysctl_cur) if self.sysctl_cur < self.sysctl_scroll else max(self.sysctl_scroll, self.sysctl_cur - vh + 1)
+        for row in range(vh):
+            idx = self.sysctl_scroll + row
+            if idx >= len(reports):
+                break
+            report = reports[idx]
+            attr = curses.color_pair(ArchctlCursesColorPalette.SEL) if idx == self.sysctl_cur else curses.color_pair(
+                ArchctlCursesColorPalette.WARN if report.drift else ArchctlCursesColorPalette.DEFAULT
+            )
+            source = str(report.persistent_source) if report.persistent_source else "-"
+            line = f"{report.key:<38} {report.live_display():<22} {report.persistent_display():<22} {'DRIFT' if report.drift else '':<5} {source}"
+            safe_addstr(self.stdscr, ys + 2 + row, 1, line[: w - 2].ljust(w - 2), attr)
+
+    def _handle_sysctl_key(self, ch: int) -> None:
+        if ch in (curses.KEY_DOWN, ord("j")) and self.sysctl_cur < len(self.sysctl_reports) - 1:
+            self.sysctl_cur += 1
+        elif ch in (curses.KEY_UP, ord("k")) and self.sysctl_cur > 0:
+            self.sysctl_cur -= 1
+        elif ch == ord("a"):
+            self.sysctl_show_all_live = not self.sysctl_show_all_live
+            self._open_sysctl_browser()
+        elif ch == ord("r"):
+            self._open_sysctl_browser()
+        elif ch == ord("e") and self.sysctl_reports:
+            report = self.sysctl_reports[self.sysctl_cur]
+            current = report.persistent_value if report.persistent_value is not None else (report.live_value or "")
+            value = prompt_input(self.stdscr, f"{report.key} value", current)
+            if value is None:
+                return
+            plan = build_sysctl_dropin_write_plan(Path(self.cfg.sysctl_dropin), {report.key: value})
+            if not plan.has_changes():
+                self.status_msg = f"{report.key} already set to {value!r}; nothing to do."
+                return
+            draw_popup_box(self.stdscr, f"Preview: {report.key}", plan.unified_diff().splitlines() or ["(no changes)"])
+            if select_from_list(self.stdscr, f"Write {report.key} = {value}?", ["No", "Yes, backup & apply"]) != 1:
+                self.status_msg = "Skipped; nothing written."
+                return
+            ok, message = apply_sysctl_dropin_write_plan(plan, self.runner, log_cb=lambda m: self.logger.log("INFO", m))
+            self.status_msg = message
+            self._open_sysctl_browser()
+        elif ch in (10, 13) and self.sysctl_reports:
+            report = self.sysctl_reports[self.sysctl_cur]
+            draw_popup_box(self.stdscr, f"Sysctl: {report.key}", [
+                f"Live value:       {report.live_display()}",
+                f"Persistent value: {report.persistent_display()}",
+                f"Persistent file:  {report.persistent_source or '-'}",
+                f"Drift:            {'YES -- persistent differs from live' if report.drift else 'no'}",
+                "",
+                "Persistent values come from /etc/sysctl.d, /run/sysctl.d, /usr/lib/sysctl.d and /etc/sysctl.conf.",
+                f"archctl writes only {self.cfg.sysctl_dropin}.",
             ])
 
     def draw(self) -> None:
@@ -205,7 +306,12 @@ class ArchctlInteractiveCursesController:
                 safe_addstr(self.stdscr, 1, x, lbl, attr)
                 x += len(lbl) + 2
         else:
-            crumb = {"main-menu": "MAIN MENU", "tweaks": "SYSTEM TWEAKS (PLANNED)", "logs": "LOGS & ABOUT"}[self.screen]
+            crumb = {
+                "main-menu": "MAIN MENU",
+                "tweaks": "SYSTEM TWEAKS",
+                "tweaks-sysctl": "SYSTEM TWEAKS > SYSCTL",
+                "logs": "LOGS & ABOUT",
+            }[self.screen]
             safe_addstr(self.stdscr, 1, 1, f"{APP_NAME} > {crumb}", curses.A_BOLD | curses.color_pair(ArchctlCursesColorPalette.ACCENT))
         safe_addstr(self.stdscr, 2, 0, "-" * w, curses.color_pair(ArchctlCursesColorPalette.DIM))
 
@@ -214,7 +320,10 @@ class ArchctlInteractiveCursesController:
             hints = "[j/k] Move  [Enter] Open  [?] Help  [q] Quit"
         elif self.screen == "tweaks":
             self._draw_tweaks_view(3, h - 2, w)
-            hints = "[j/k] Module  [Enter] Details  [Esc] Main menu  [?] Help  [q] Quit"
+            hints = "[j/k] Module  [Enter] Open/Details  [Esc] Main menu  [?] Help  [q] Quit"
+        elif self.screen == "tweaks-sysctl":
+            self._draw_sysctl_view(3, h - 2, w)
+            hints = "[j/k] Parameter  [e] Edit value  [a] All/Live  [r] Refresh  [Enter] Details  [Esc] Tweaks  [?] Help"
         elif self.screen == "logs":
             self._draw_logs_view(3, h - 2, w)
             hints = "[j/k] Scroll Log  [r] New Nerd Quip  [Esc] Main menu  [?] Help  [q] Quit"
@@ -237,12 +346,12 @@ class ArchctlInteractiveCursesController:
             attr = curses.color_pair(ArchctlCursesColorPalette.SEL) if idx == self.menu_cur else curses.color_pair(ArchctlCursesColorPalette.OK if slug == "pacman" else ArchctlCursesColorPalette.DEFAULT)
             marker = "▸" if idx == self.menu_cur else " "
             safe_addstr(self.stdscr, ys + 3 + idx, 1, f"{marker} {idx + 1}. {label:<34} {desc}", attr)
-        safe_addstr(self.stdscr, ys + 3 + len(self.MAIN_MENU_ITEMS) + 1, 1, "Pacman is fully wired; System Tweaks modules are registered/planned (read-only showcase until each earns a writer + tests).", curses.color_pair(ArchctlCursesColorPalette.DIM))
+        safe_addstr(self.stdscr, ys + 3 + len(self.MAIN_MENU_ITEMS) + 1, 1, "Pacman is fully wired; sysctl is live in System Tweaks; the other tweak modules stay roadmap until each earns a writer + tests.", curses.color_pair(ArchctlCursesColorPalette.DIM))
 
     def _draw_tweaks_view(self, ys: int, ye: int, w: int) -> None:
         mods = PLANNED_SYSTEM_TWEAK_MODULE_DEFINITIONS
         self.tweak_cur = max(0, min(self.tweak_cur, len(mods) - 1))
-        safe_addstr(self.stdscr, ys, 1, "SYSTEM TWEAKS & PERFORMANCE -- registered roadmap (writes nothing yet)", curses.A_BOLD | curses.color_pair(ArchctlCursesColorPalette.ACCENT))
+        safe_addstr(self.stdscr, ys, 1, "SYSTEM TWEAKS & PERFORMANCE -- sysctl is live; the rest are registered roadmap", curses.A_BOLD | curses.color_pair(ArchctlCursesColorPalette.ACCENT))
         safe_addstr(self.stdscr, ys + 1, 1, "Each module lands only with: current-value readout, diff preview, backup, validation and tests. No silent /etc edits around here.", curses.color_pair(ArchctlCursesColorPalette.WARN))
         for row, m in enumerate(mods):
             attr = curses.color_pair(ArchctlCursesColorPalette.SEL) if row == self.tweak_cur else curses.color_pair(ArchctlCursesColorPalette.DEFAULT)
@@ -310,6 +419,28 @@ class ArchctlInteractiveCursesController:
         elif ch == ord("D") and select_from_list(self.stdscr, f"Delete [{repos[self.repo_cur].name}]?", ["No", "Yes, delete"]) == 1:
             repos.pop(self.repo_cur)
             self.repo_cur, self.dirty_conf = max(0, self.repo_cur - 1), True
+        elif ch == ord("N"):
+            descriptions = {n.lower(): r.description for n, r in self.wiki_cache.repos.items()}
+            key_ids = {n.lower(): r.key_ids for n, r in self.wiki_cache.repos.items()}
+            proposals = self.conf.scan_repository_formatting_drift(descriptions, key_ids)
+            if not proposals:
+                self.status_msg = "Every repository stanza already uses the standard format."
+            else:
+                preview = []
+                for p in proposals:
+                    preview.append(f"[{p.repository_name}]")
+                    preview.extend(f"  ! {problem}" for problem in p.problems)
+                draw_popup_box(self.stdscr, f"Formatting drift in {len(proposals)} repo(s)", preview)
+                if select_from_list(
+                    self.stdscr,
+                    f"Normalise {len(proposals)} repo(s) to the standard Name/Desc/KeyID format?",
+                    ["No", "Yes, normalise"],
+                ) == 1:
+                    self.conf.apply_repository_formatting_proposals(proposals)
+                    self.dirty_conf = True
+                    self.status_msg = f"Normalised {len(proposals)} repo(s); press 's' to save."
+                else:
+                    self.status_msg = "Normalisation skipped; pacman.conf untouched."
         elif ch == ord("s"):
             self._save_pacman_conf()
         elif ch == ord("S") and self._save_pacman_conf():
@@ -411,8 +542,8 @@ class ArchctlInteractiveCursesController:
             self.mirror_row_cur -= 1
         elif ch == ord("b") and entries:
             h, w = self.stdscr.getmaxyx()
-            bw = min(68, w - 6)
-            win = curses.newwin(7, bw, max(1, (h - 7) // 2), max(1, (w - bw) // 2))
+            bw, bh = max(10, min(68, w - 4)), max(3, min(7, h - 2))
+            win = curses.newwin(bh, bw, max(0, (h - bh) // 2), max(0, (w - bw) // 2))
             def prog(done: int, tot: int, lat: PacmanMirrorlistEntry) -> None:
                 win.erase(); win.box()
                 safe_addstr(win, 0, 2, f" Benchmarking {cf.name} ", curses.A_BOLD)
@@ -423,6 +554,8 @@ class ArchctlInteractiveCursesController:
                 safe_addstr(win, 4, 2, f"{lat.kbps:.0f} KiB/s ({lat.latency_ms:.0f} ms)" if lat.ok else lat.error)
                 win.refresh()
             ranked = benchmark_mirrors(entries, cf.name, self.cfg, prog)
+            win.erase()
+            win.refresh()
             self.ranked_mirrors[str(cf)] = ranked
             ok_cnt = sum(1 for m in ranked if m.ok)
             self.status_msg = f"Ranked {ok_cnt}/{len(ranked)} mirrors. Fastest: {ranked[0].kbps:.0f} KiB/s" if ok_cnt else "0 mirrors reachable."
@@ -483,6 +616,94 @@ class ArchctlInteractiveCursesController:
                 attr = 0
             safe_addstr(self.stdscr, ys + 2 + row, 1, line[: w - 2].ljust(w - 2), attr)
 
+    def _run_operation_with_live_log(
+        self,
+        title: str,
+        work: Callable[[Callable[[str], None]], _T],
+    ) -> Tuple[Optional[_T], Optional[BaseException]]:
+        """
+        Run a slow operation in a worker thread behind ONE modal window.
+
+        The worker may only push log strings (via the callback); all curses
+        drawing stays on the main thread. While it runs you can scroll the
+        live log with j/k, and when it finishes the same window becomes the
+        scrollable report -- no stacked popups, no unreadable layer cake, no
+        "both closed at once" mystery. Returns (result, exception).
+        """
+        h, w = self.stdscr.getmaxyx()
+        bw = max(20, min(96, w - 4))
+        bh = max(6, min(30, h - 4))
+        win = curses.newwin(bh, bw, max(0, (h - bh) // 2), max(0, (w - bw) // 2))
+        win.keypad(True)
+        try:
+            win.timeout(100)
+        except Exception:
+            pass
+        messages: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
+        result: dict = {}
+
+        def worker() -> None:
+            try:
+                result["value"] = work(lambda msg: messages.put(("log", msg)))
+            except BaseException as exc:  # surfaced in the window, never lost
+                result["error"] = exc
+                messages.put(("log", f"ERROR: {exc}"))
+            finally:
+                messages.put(("done", None))
+
+        logs: List[str] = []
+        scroll, finished = 0, False
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+
+        def paint() -> None:
+            nonlocal scroll
+            win.erase()
+            win.box()
+            safe_addstr(win, 0, 2, f" {title} ", curses.color_pair(ArchctlCursesColorPalette.ACCENT) | curses.A_BOLD)
+            inner_h = bh - 3
+            scroll = max(0, min(scroll, max(0, len(logs) - inner_h)))
+            for row, line in enumerate(logs[scroll:scroll + inner_h]):
+                safe_addstr(win, 1 + row, 2, line[: bw - 4])
+            footer = "[j/k: scroll | Enter/q/Esc: close]" if finished else "[working... j/k: scroll]"
+            safe_addstr(win, bh - 1, 2, footer[: bw - 4], curses.color_pair(ArchctlCursesColorPalette.DIM))
+            win.refresh()
+
+        while True:
+            try:
+                while True:
+                    kind, payload = messages.get_nowait()
+                    if kind == "log":
+                        logs.append(str(payload))
+                        # Mirror the live log into the persistent audit trail:
+                        # the window scrolls within a run, the XDG log survives
+                        # it (and is size-rotated at startup).
+                        self.logger.log("INFO", str(payload))
+                    elif kind == "done":
+                        finished = True
+            except queue.Empty:
+                pass
+            paint()
+            if finished:
+                try:
+                    win.timeout(-1)
+                except Exception:
+                    pass
+                while True:
+                    key = win.getch()
+                    if key in (10, 13, 27, ord("q"), ord(" ")):
+                        return result.get("value"), result.get("error")
+                    if key in (curses.KEY_DOWN, ord("j")):
+                        scroll += 1
+                    elif key in (curses.KEY_UP, ord("k")):
+                        scroll = max(0, scroll - 1)
+                    paint()
+            key = win.getch()
+            if key in (curses.KEY_DOWN, ord("j")):
+                scroll += 1
+            elif key in (curses.KEY_UP, ord("k")):
+                scroll = max(0, scroll - 1)
+
     def _handle_wiki_key(self, ch: int) -> None:
         items = self._filtered_wiki()
         if ch == ord("f"):
@@ -521,23 +742,24 @@ class ArchctlInteractiveCursesController:
                 *textwrap.wrap(r.description or "(none)", 80), "", "Prepared Stanza:", *prepare_stanza_text(r).splitlines(),
             ])
         elif ch in (ord("I"), ord("g")):
+            if not items and not self.wiki_selected:
+                return
             chosen = [self.wiki_cache.repos[n] for n in self.wiki_selected if n in self.wiki_cache.repos] or [items[self.wiki_cur]]
-            h, w = self.stdscr.getmaxyx()
-            bw, bh = min(84, w - 4), min(20, h - 4)
-            win = curses.newwin(bh, bw, max(1, (h - bh) // 2), max(1, (w - bw) // 2))
-            logs: List[str] = []
-            def ui_log(msg: str) -> None:
-                logs.append(msg); win.erase(); win.box()
-                safe_addstr(win, 0, 2, " Provisioning & Sync-Testing Repos ", curses.A_BOLD)
-                for idx, ln in enumerate(logs[-(bh - 3):]):
-                    safe_addstr(win, 1 + idx, 2, ln[: bw - 4])
-                win.refresh()
-            outcomes = safe_add_unofficial_repos(chosen, self.conf, self.cfg, self.wiki_cache, self.runner, ui_log)
+            outcomes, error = self._run_operation_with_live_log(
+                "Provisioning & Sync-Testing Repos",
+                lambda log: safe_add_unofficial_repos(chosen, self.conf, self.cfg, self.wiki_cache, self.runner, log),
+            )
             self.wiki_selected.clear()
             self.mirror_files = discover_mirrorlist_files()
-            ok_cnt = sum(1 for ok, _ in outcomes.values() if ok)
-            draw_popup_box(self.stdscr, "Provisioning Report", [f"Valid: {ok_cnt}/{len(outcomes)}", ""] + [f"[{'OK' if ok else 'FAIL'}] {k}: {v}" for k, (ok, v) in outcomes.items()])
-            self.status_msg = f"Provisioned {ok_cnt}/{len(outcomes)} wiki repos."
+            # Added repos are no longer "unadded", so the default filter would
+            # make them vanish. Flip to ALL so the result (and its status) is
+            # visible instead of the user wondering where their repo went.
+            self.wiki_show_all = True
+            if error is not None or outcomes is None:
+                self.status_msg = f"Provisioning aborted: {error}"
+            else:
+                ok_cnt = sum(1 for ok, _ in outcomes.values() if ok)
+                self.status_msg = f"Provisioned {ok_cnt}/{len(outcomes)} wiki repos. Showing ALL (press 'a' for unadded-only)."
 
     # -- Logs & About screen (top-level, ex-"tab 4") --
     def _draw_logs_view(self, ys: int, ye: int, w: int) -> None:
@@ -567,8 +789,9 @@ class ArchctlInteractiveCursesController:
         draw_popup_box(self.stdscr, "TUI Keybindings", [
             "Main menu : j/k Move | Enter Open | q Quit (dirty-edit prompt included)",
             "Pacman    : 1-3 / Tab Switch Repos/Mirrors/Wiki | Esc Back to main menu | q Quit",
-            "Tweaks    : j/k Module | Enter Details (planned modules, write-free) | Esc Menu",
-            "Repos     : Space/e Toggle  | K/J Reorder  | m Mirrorlist | r Rate | s/S Save/Sync",
+            "Tweaks    : j/k Module | Enter Open/Details | Esc Menu",
+            "Sysctl    : j/k Parameter | e Edit (preview+apply) | a All/Live | r Refresh | Enter Details",
+            "Repos     : Space/e Toggle  | K/J Reorder  | N Normalise | m Mirrorlist | r Rate | s/S Save/Sync",
             "Mirrors   : h/l Switch file | b Benchmark  | w Rewrite ranked top-N",
             "Wiki      : f Fetch live    | Space Select | a All/Unadded | / Filter | I Safe-Add",
             "Logs      : j/k Scroll      | r New nerd quip",

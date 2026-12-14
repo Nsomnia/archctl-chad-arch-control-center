@@ -12,8 +12,12 @@ class ArchctlCursesColorPalette:
 
 
 def init_curses_colors() -> None:
-    curses.start_color()
-    curses.use_default_colors()
+    """Initialise the palette, degrading quietly on monochrome terminals."""
+    try:
+        curses.start_color()
+        curses.use_default_colors()
+    except curses.error:
+        return
     pairs = [
         (ArchctlCursesColorPalette.DEFAULT, -1, -1), (ArchctlCursesColorPalette.HEADER, curses.COLOR_BLACK, curses.COLOR_CYAN),
         (ArchctlCursesColorPalette.TAB_ACT, curses.COLOR_BLACK, curses.COLOR_GREEN), (ArchctlCursesColorPalette.TAB_INACT, curses.COLOR_CYAN, -1),
@@ -22,7 +26,10 @@ def init_curses_colors() -> None:
         (ArchctlCursesColorPalette.SEL, curses.COLOR_BLACK, curses.COLOR_WHITE), (ArchctlCursesColorPalette.ACCENT, curses.COLOR_MAGENTA, -1),
     ]
     for idx, fg, bg in pairs:
-        curses.init_pair(idx, fg, bg)
+        try:
+            curses.init_pair(idx, fg, bg)
+        except curses.error:
+            pass
 
 
 def safe_addstr(win: Any, y: int, x: int, text: str, attr: int = 0) -> None:
@@ -39,8 +46,11 @@ def safe_addstr(win: Any, y: int, x: int, text: str, attr: int = 0) -> None:
 def draw_popup_box(stdscr: Any, title: str, lines: List[str], wait_key: bool = True) -> None:
     """Scrollable centered modal dialog."""
     h, w = stdscr.getmaxyx()
-    bw, bh = min(max(w - 8, 40), 92), min(max(h - 6, 10), len(lines) + 4)
-    win = curses.newwin(bh, bw, max(1, (h - bh) // 2), max(1, (w - bw) // 2))
+    # Clamp to the terminal: curses.newwin raises on a window bigger than the
+    # screen, and a 10-column SSH session is still somebody's terminal.
+    bw = max(10, min(max(w - 8, 40), 92, w - 2))
+    bh = max(3, min(max(h - 6, 10), len(lines) + 4, h - 2))
+    win = curses.newwin(bh, bw, max(0, (h - bh) // 2), max(0, (w - bw) // 2))
     win.keypad(True)
     sc, ih = 0, bh - 3
     while True:
@@ -64,10 +74,16 @@ def draw_popup_box(stdscr: Any, title: str, lines: List[str], wait_key: bool = T
 
 
 def prompt_input(stdscr: Any, prompt: str, initial: str = "") -> Optional[str]:
-    """Bottom-bar text input widget (Esc cancels)."""
+    """Bottom-bar text input widget (Esc cancels).
+
+    Echo stays off: the buffer is redrawn by hand every keystroke, so terminal
+    echo would print each character twice -- once by us, once by the tty.
+    """
     h, w = stdscr.getmaxyx()
-    curses.echo()
-    curses.curs_set(1)
+    try:
+        curses.curs_set(1)
+    except curses.error:
+        pass
     buf = initial
     while True:
         safe_addstr(stdscr, h - 1, 0, " " * (w - 1), curses.color_pair(ArchctlCursesColorPalette.HEADER))
@@ -75,10 +91,16 @@ def prompt_input(stdscr: Any, prompt: str, initial: str = "") -> Optional[str]:
         stdscr.refresh()
         ch = stdscr.getch()
         if ch == 27:
-            curses.noecho(); curses.curs_set(0)
+            try:
+                curses.curs_set(0)
+            except curses.error:
+                pass
             return None
         if ch in (10, 13):
-            curses.noecho(); curses.curs_set(0)
+            try:
+                curses.curs_set(0)
+            except curses.error:
+                pass
             return buf
         if ch in (curses.KEY_BACKSPACE, 127, 8):
             buf = buf[:-1]
@@ -91,8 +113,9 @@ def select_from_list(stdscr: Any, title: str, items: List[str]) -> Optional[int]
     if not items:
         return None
     h, w = stdscr.getmaxyx()
-    bw, bh = min(max(w - 10, 48), 88), min(max(h - 6, 8), len(items) + 4)
-    win = curses.newwin(bh, bw, max(1, (h - bh) // 2), max(1, (w - bw) // 2))
+    bw = max(10, min(max(w - 10, 48), 88, w - 2))
+    bh = max(3, min(max(h - 6, 8), len(items) + 4, h - 2))
+    win = curses.newwin(bh, bw, max(0, (h - bh) // 2), max(0, (w - bw) // 2))
     win.keypad(True)
     cur, sc, ih = 0, 0, bh - 3
     while True:
